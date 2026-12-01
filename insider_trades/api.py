@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from . import __version__
 from .config import Settings
 from .models import Market, TradeType
 from .prices import MARKET_CURRENCY, PriceService, QuoteService
+from .render import build_signals
 from .store import Store, TradeQuery
 from .sync import make_client, sync_all
 
@@ -32,10 +34,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     prices = PriceService(client, store)
     quotes = QuoteService(client, store)
     sync_lock = asyncio.Lock()
+    signal_cache: dict[tuple, tuple[float, dict]] = {}
+    SIGNAL_TTL = 30 * 60
 
     async def run_sync(markets: list[Market] | None = None, since: date | None = None) -> dict:
         async with sync_lock:
             results = await asyncio.to_thread(sync_all, store, settings, markets, since, client)
+            signal_cache.clear()
         return {
             m.value: ({"error": str(r)} if isinstance(r, Exception) else r.__dict__ | {"market": m.value})
             for m, r in results.items()
@@ -138,6 +143,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             r["net_pct_of_cap"] = (r["net_value"] / r["market_cap"]) if usable else None
         rows.sort(key=lambda r: (r["net_pct_of_cap"] is None, -(r["net_pct_of_cap"] or 0), -r["net_value"]))
         return rows
+
+    @app.get("/api/signals")
+    def signals(market: Market | None = None, as_of: date | None = None):
+        """Signal scores per trade and per company over the last 180 days."""
+        key = (market, as_of or date.today())
+        hit = signal_cache.get(key)
+        if hit and time.monotonic() - hit[0] < SIGNAL_TTL:
+            return hit[1]
+        result = build_signals(store, prices, quotes, as_of=as_of, market=market)
+        signal_cache[key] = (time.monotonic(), result)
+        return result
 
     @app.get("/api/issuers")
     def issuers(q: str = Query(default="", max_length=100), limit: int = Query(default=20, le=100)):

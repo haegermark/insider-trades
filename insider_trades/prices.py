@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 import httpx
 
 from .models import Market
+from .sectors import sector_group
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -102,7 +103,9 @@ class PriceService:
 QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 CRUMB_URL = "https://query1.finance.yahoo.com/v1/test/getcrumb"
 COOKIE_URL = "https://fc.yahoo.com"
+PROFILE_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/{symbol}"
 QUOTE_CACHE_SECONDS = 24 * 3600
+PROFILE_CACHE_SECONDS = 30 * 24 * 3600
 QUOTE_BATCH = 40
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -186,4 +189,46 @@ class QuoteService:
                 self.store.cache_put(f"quote:{s}", json.dumps(q) if q else "")
                 if q:
                     result[s] = q
+        return result
+
+    # --- sector profiles ------------------------------------------------------
+
+    @staticmethod
+    def parse_profile(data: dict) -> dict | None:
+        result = ((data.get("quoteSummary") or {}).get("result") or [None])[0]
+        profile = (result or {}).get("assetProfile") or {}
+        if not profile.get("sector") and not profile.get("industry"):
+            return None
+        return {"sector": profile.get("sector"), "industry": profile.get("industry")}
+
+    def profiles(self, symbols: list[str]) -> dict[str, dict]:
+        """Sector and industry per symbol, with a Nordic sector group. Cached for 30 days."""
+        result: dict[str, dict] = {}
+        crumb: str | None = None
+        for s in dict.fromkeys(symbols):
+            key = f"profile:{s}"
+            cached = self.store.cache_get(key, PROFILE_CACHE_SECONDS)
+            if cached is None:
+                crumb = crumb or self._get_crumb()
+                if not crumb:
+                    break
+                try:
+                    r = self.client.get(
+                        PROFILE_URL.format(symbol=s),
+                        params={"modules": "assetProfile", "crumb": crumb},
+                        headers={"user-agent": BROWSER_UA},
+                    )
+                    if r.status_code == 404:
+                        profile = None
+                    else:
+                        r.raise_for_status()
+                        profile = self.parse_profile(r.json())
+                except (httpx.HTTPError, ValueError) as exc:
+                    log.warning("profile lookup failed for %s: %s", s, exc)
+                    continue
+                cached = json.dumps(profile) if profile else ""
+                self.store.cache_put(key, cached)
+            if cached:
+                p = json.loads(cached)
+                result[s] = {**p, "group": sector_group(p.get("sector"), p.get("industry"))}
         return result

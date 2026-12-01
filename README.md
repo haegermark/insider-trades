@@ -82,6 +82,7 @@ so corrections are picked up. Trades are upserted by source id, so re-running is
 | `GET /api/trades/{id}` | One trade with the original text |
 | `GET /api/summary?days=30` | Counts and values by type, most bought and sold issuers, last sync per market |
 | `GET /api/companies` | Per company totals with market cap and net share of market cap. Filters: `market`, `q`, `from`, `to`, `min_value` |
+| `GET /api/signals` | Signal score per trade and per company over the last 180 days. Filters: `market`, `as_of` |
 | `GET /api/issuers?q=` | Issuer autocomplete |
 | `GET /api/prices/{id}` | Daily closes from 30 days before the trade to today, plus the change since the trade |
 | `POST /api/sync` | Run a sync now, optionally for one `market` and from a `since` date |
@@ -96,6 +97,37 @@ period: bought, sold, net, number of trades and distinct insiders, market cap,
 and net insider buying as a share of market cap. Rows where that share is at or
 above 0.5% are highlighted. Market caps come from Yahoo Finance's quote endpoint
 and are cached for a day. Clicking a company filters the Trades tab to it.
+
+## Signals view
+
+The Signals tab ranks companies by insider signal. Every discretionary market
+buy and sell in the last 180 days gets a score; buys count positive, sells negative.
+The score at the time of the trade is 10 multiplied by these factors:
+
+| Factor | Range | Rule |
+|---|---|---|
+| Role | 0.6 to 1.0 | CEO and chair 1.0, CFO 0.9, deputy chair 0.8, other executives 0.75, board members 0.7, others 0.6; ×0.9 for close associates |
+| Size | 0.3 to 2.2 | 1.0 at NOK 1 million, +0.6 per tenfold |
+| Stake change | 1.0 to 1.6 | Grows with the trade relative to the insider's holding before it; 1.3 for a new position. Needs the holding after the trade, which is read from the Norwegian announcements |
+| Share of market cap | 1.0 to 1.5 | +0.2 per tenfold above 0.01 % of the market value |
+| Company size | 0.85 to 1.2 | Smaller companies get less attention from analysts |
+| Parse confidence | 0.5 to 1.0 | The Norwegian free text parse confidence |
+
+Two adjustments give the current score. It halves every 90 days, and once the price
+has risen past the insider's price it loses twice the rise (a 20 % rise leaves 60 %),
+never below 10 %. A price at or below the insider's price keeps the signal.
+
+Company scores add the trade scores and reward clusters: +20 % per additional insider
+trading the same way, up to +60 %. The tab shows the strongest buy and sell signals,
+buys by the CEO, CFO and chair only, buy signals where the price is still at most 5 %
+above what insiders paid, and the strongest buy signals per sector. Sectors come from
+Yahoo Finance and are grouped for the Nordic market (seafood, shipping and transport,
+energy, finance and so on). The detail panel of each trade shows its factors.
+
+Purchases under employee share programmes and share savings plans are classified as
+allotments and do not score. All weights are in `SignalConfig` in `signals.py`. They
+are a transparent starting point, not a backtested model. This is a screen, not
+investment advice.
 
 ## Trade types
 
@@ -112,7 +144,9 @@ insider_trades/
   store.py           SQLite storage, queries, summary, price cache
   sources/           oslo_bors.py and finansinspektionen.py
   parsers/           norway.py (free text) and numbers.py (Nordic number and date formats)
-  prices.py          Yahoo Finance client
+  prices.py          Yahoo Finance client: prices, market caps, sectors
+  sectors.py         Nordic sector groups
+  signals.py         Signal scores per trade and company rankings
   sync.py            Incremental sync
   render.py          Self contained HTML output
   api.py             FastAPI app

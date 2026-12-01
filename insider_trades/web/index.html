@@ -24,6 +24,7 @@
     <div class="seg" role="group" aria-label="View">
       <button data-view="trades" class="on" type="button">Trades</button>
       <button data-view="companies" type="button">Companies</button>
+      <button data-view="signals" type="button">Signals</button>
     </div>
     <div class="seg" role="group" aria-label="Market">
       <button data-market="" class="on" type="button">All</button>
@@ -91,6 +92,12 @@
       </thead>
       <tbody></tbody>
     </table>
+  </section>
+  <section id="signals-view" hidden>
+    <p class="hint muted" id="signals-hint">Every market buy and sell in the last 180 days gets a signal score from the insider's role, the size of the trade, how much it changes the insider's own holding, its share of the company's market value and the company's size. The score halves every 90 days and shrinks as the price runs past the insider's price. Company scores add up all trades and reward several insiders trading the same way. This is a screen, not investment advice.</p>
+    <div class="signal-grid" id="signal-lists"></div>
+    <h2 class="section-title">By sector</h2>
+    <div class="signal-grid" id="signal-sectors"></div>
   </section>
 </main>
 

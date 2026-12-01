@@ -54,6 +54,7 @@
     return p;
   }
 
+  const signalCache = {};
   const remote = {
     mode: "live",
     trades() {
@@ -67,6 +68,12 @@
     trade(id) { return getJSON(`/api/trades/${id}`); },
     prices(t) { return getJSON(`/api/prices/${t.id}`); },
     sync() { return getJSON("/api/sync", { method: "POST" }); },
+    signals() {
+      const key = state.market || "all";
+      signalCache[key] ||= getJSON(`/api/signals${state.market ? `?market=${state.market}` : ""}`)
+        .catch((e) => { delete signalCache[key]; throw e; });
+      return signalCache[key];
+    },
   };
 
   function embedded(data) {
@@ -161,6 +168,11 @@
         };
       },
       async sync() { throw new Error("This is a static snapshot. Regenerate it with: insider-trades render"); },
+      async signals() {
+        const sig = data.signals || { companies: [], trades: {} };
+        if (!state.market) return sig;
+        return { ...sig, companies: sig.companies.filter((c) => c.market === state.market) };
+      },
     };
   }
 
@@ -272,8 +284,9 @@
     $$(".seg button[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     $("#trades-view").hidden = view !== "trades";
     $("#companies-view").hidden = view !== "companies";
-    $("#type").disabled = view === "companies";
-    if (view === "companies") loadCompanies(); else loadTrades();
+    $("#signals-view").hidden = view !== "signals";
+    $("#type").disabled = view !== "trades";
+    loadView();
   }
 
   function setIssuer(issuer) {
@@ -281,6 +294,86 @@
     $("#issuer-chip").hidden = !state.issuer;
     $("#issuer-chip-name").textContent = state.issuer;
     refresh();
+  }
+
+  // ----- signals view ------------------------------------------------------
+
+  const fmtScore = (x) => (x == null ? "" : x.toFixed(1));
+  const ROLE_TEXT = { CEO: "CEO", Chair: "chair", CFO: "CFO", "Deputy chair": "deputy chair",
+    Executive: "executive", "Board member": "board member", Other: "insider" };
+
+  function signalTable(rows, scoreKey, opts = {}) {
+    if (!rows.length) return `<p class="muted">Nothing in the period.</p>`;
+    const max = Math.max(...rows.map((r) => Math.abs(r[scoreKey]))) || 1;
+    return `<table><thead><tr><th>Company</th><th class="num">Signal</th>
+      <th class="num">${opts.sells ? "Sellers" : "Buyers"}</th><th class="num">Vs insider price</th>${opts.noSector ? "" : "<th>Sector</th>"}</tr></thead><tbody>
+      ${rows.map((r) => {
+        const v = r[scoreKey];
+        const width = Math.max(2, Math.round((Math.abs(v) / max) * 60));
+        const prem = r.premium_to_insiders;
+        return `<tr data-issuer="${esc(r.issuer)}" title="Largest trade by ${esc(r.top_insider || "unnamed")} (${esc(ROLE_TEXT[r.top_role] || r.top_role)})">
+          <td>${esc(r.issuer)}<span class="sub">${MARKET_LABEL[r.market] || r.market}${r.symbol ? ` · ${esc(r.symbol)}` : ""}</span></td>
+          <td class="num"><b>${fmtScore(v)}</b><span class="score-bar ${v < 0 ? "neg" : ""}" style="width:${width}px"></span></td>
+          <td class="num">${opts.sells ? r.sellers : opts.core ? r.core_buyers : r.buyers}</td>
+          <td class="num ${prem == null ? "" : prem > 0 ? "up" : "down"}">${prem == null ? "<span class=\"muted\">n/a</span>" : fmtPct(prem)}</td>
+          ${opts.noSector ? "" : `<td>${esc(r.sector)}</td>`}</tr>`;
+      }).join("")}</tbody></table>`;
+  }
+
+  const card = (title, desc, body) =>
+    `<div class="signal-card"><h3>${title}</h3><p class="desc muted">${desc}</p>${body}</div>`;
+
+  async function loadSignals() {
+    const lists = $("#signal-lists"), sectors = $("#signal-sectors");
+    lists.innerHTML = `<p class="muted">Scoring trades…</p>`; sectors.innerHTML = "";
+    let sig;
+    try { sig = await api.signals(); } catch (e) { lists.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+    const cs = sig.companies;
+    const hasSectors = cs.some((c) => c.sector && c.sector !== "Unknown");
+    const o = (extra = {}) => ({ noSector: !hasSectors, ...extra });
+    const maxPrem = (sig.config && sig.config.opportunity_max_premium) ?? 0.05;
+    const buys = cs.filter((c) => c.net_score > 0).sort((a, b) => b.net_score - a.net_score);
+    const sells = cs.filter((c) => c.net_score < 0).sort((a, b) => a.net_score - b.net_score);
+    const core = cs.filter((c) => c.core_score > 0).sort((a, b) => b.core_score - a.core_score);
+    // Opportunities: a buy signal in the top half whose price is still close to what insiders paid.
+    const median = buys.length ? buys[Math.floor(buys.length / 2)].net_score : 0;
+    const opps = buys.filter((c) => c.net_score >= median && c.premium_to_insiders != null && c.premium_to_insiders <= maxPrem);
+    lists.innerHTML = [
+      card("Strongest buy signals", "Net signal after subtracting insider selling.", signalTable(buys.slice(0, 10), "net_score", o())),
+      card("Strongest sell signals", "Net signal where insiders sold more than they bought.", signalTable(sells.slice(0, 10), "net_score", o({ sells: true }))),
+      card("Buys by CEO, CFO and chair", "Only trades by the insiders closest to the business.", signalTable(core.slice(0, 10), "core_score", o({ core: true }))),
+      card("Still near the insider price", `Buy signals in the top half where the share trades at most ${Math.round(maxPrem * 100)}% above the insiders' average price.`, signalTable(opps.slice(0, 10), "net_score", o())),
+    ].join("");
+    const bySector = {};
+    for (const c of buys) (bySector[c.sector] ||= []).push(c);
+    const order = Object.entries(bySector)
+      .sort((a, b) => (a[0] === "Unknown") - (b[0] === "Unknown") || b[1][0].net_score - a[1][0].net_score);
+    sectors.innerHTML = !hasSectors
+      ? `<p class="muted">No sector data. Sectors come from Yahoo Finance and are fetched together with prices.</p>`
+      : order.length
+      ? order.map(([name, rows]) => card(esc(name), `${rows.length} ${rows.length === 1 ? "company" : "companies"} with a net buy signal.`, signalTable(rows.slice(0, 5), "net_score", { noSector: true }))).join("")
+      : `<p class="muted">No buy signals in the period.</p>`;
+    $("#signals-hint").title = `Scored ${Object.keys(sig.trades || {}).length} trades as of ${sig.as_of}`;
+  }
+
+  async function signalBox(t) {
+    let sig;
+    try { sig = await api.signals(); } catch { return ""; }
+    const s = sig.trades && sig.trades[String(t.id)];
+    if (!s) return "";
+    const f = s.factors;
+    const row = (k, v, note) => `<tr><td>${k}</td><td class="num"><b>${v}</b></td><td class="muted">${note || ""}</td></tr>`;
+    return `<div class="signal-box"><b>Signal ${fmtScore(s.score)}</b> <span class="muted">(${fmtScore(s.at_trade)} at the trade)</span>
+      <table>
+        ${row("Role", `×${f.role}`, ROLE_TEXT[s.role] || s.role)}
+        ${row("Size", `×${f.size}`, `${compact(s.value_nok)} NOK`)}
+        ${row("Stake change", `×${f.stake}`, s.stake_change == null ? (f.stake > 1 ? "new position" : "holding not stated") : fmtPct(s.stake_change))}
+        ${row("Share of market cap", `×${f.cap_share}`, s.pct_of_cap == null ? "no market cap" : `${(s.pct_of_cap * 100).toFixed(3)}%`)}
+        ${row("Company size", `×${f.company_size}`, "")}
+        ${row("Parse confidence", `×${f.confidence}`, "")}
+        ${row("Time decay", `×${f.decay}`, `${s.age_days} days old`)}
+        ${row("Price since trade", `×${f.price}`, s.move_since == null ? "no price data" : fmtPct(s.move_since))}
+      </table></div>`;
   }
 
   // ----- summary tiles -----------------------------------------------------
@@ -356,8 +449,12 @@
       ${t.market === "NO" ? `<p class="notes">Parsed from free text with confidence ${Math.round(t.parse_confidence * 100)}%. Check the original below.</p>` : ""}
       ${t.raw_text ? `<pre>${esc(t.raw_text)}</pre>` : ""}
       ${t.source_url ? `<p><a href="${esc(t.source_url)}" target="_blank" rel="noopener">Open source announcement</a></p>` : ""}
+      <div id="signal-slot"></div>
       <div class="chart" id="chart"><h3>Share price around the trade</h3><p class="muted">Loading prices…</p></div>`;
     loadChart(t);
+    if (t.trade_type === "buy" || t.trade_type === "sell") {
+      signalBox(t).then((html) => { const slot = $("#signal-slot"); if (slot) slot.innerHTML = html; });
+    }
   }
 
   async function loadChart(t) {
@@ -432,9 +529,14 @@
   // ----- wiring ------------------------------------------------------------
 
   const debounce = (fn, ms) => { let h; return (...a) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms); }; };
+  function loadView() {
+    if (state.view === "companies") loadCompanies();
+    else if (state.view === "signals") loadSignals();
+    else loadTrades();
+  }
   const refresh = () => {
     state.offset = 0;
-    if (state.view === "companies") loadCompanies(); else loadTrades();
+    loadView();
     loadSummary();
   };
 
@@ -449,6 +551,12 @@
     state.csort = k; renderCompanies();
   }));
   $("#companies tbody").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-issuer]");
+    if (!tr) return;
+    setView("trades");
+    setIssuer(tr.dataset.issuer);
+  });
+  $("#signals-view").addEventListener("click", (e) => {
     const tr = e.target.closest("tr[data-issuer]");
     if (!tr) return;
     setView("trades");
@@ -479,6 +587,7 @@
     syncBtn.disabled = true; $("#sync-status").textContent = "Syncing…";
     try {
       const r = await api.sync();
+      for (const k of Object.keys(signalCache)) delete signalCache[k];
       const failed = Object.entries(r).filter(([, v]) => v.error);
       if (failed.length) alert(failed.map(([m, v]) => `${m}: ${v.error}`).join("\n"));
     } catch (e) { alert(e.message); }
