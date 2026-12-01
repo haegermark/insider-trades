@@ -120,3 +120,23 @@ td.pct.strong.down { background: color-mix(in srgb, var(--sell) 14%, transparent
   #trades th:nth-child(7), #trades td:nth-child(7), #trades th:nth-child(8), #trades td:nth-child(8) { display: none; }
   #companies th:nth-child(6), #companies td:nth-child(6), #companies th:nth-child(7), #companies td:nth-child(7) { display: none; }
 }
+
+/* signals view */
+#signals-view { padding: 0 0 24px; }
+.signal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; margin: 12px 0; }
+.signal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; overflow-x: auto; }
+.signal-card h3 { margin: 0 0 2px; font-size: 15px; }
+.signal-card .desc { margin: 0 0 8px; font-size: 12px; }
+.signal-card table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.signal-card td, .signal-card th { padding: 5px 6px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+.signal-card th { font-weight: 600; font-size: 12px; color: var(--muted); }
+.signal-card td.num, .signal-card th.num { text-align: right; }
+.signal-card tbody tr { cursor: pointer; }
+.signal-card tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.score-bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--buy); vertical-align: middle; margin-left: 6px; }
+.score-bar.neg { background: var(--sell); }
+.section-title { font-size: 16px; margin: 20px 0 0; }
+.signal-box { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.signal-box table { font-size: 12px; border-collapse: collapse; }
+.signal-box td { padding: 2px 10px 2px 0; }
+@media (max-width: 520px) { .signal-grid { grid-template-columns: 1fr; } }

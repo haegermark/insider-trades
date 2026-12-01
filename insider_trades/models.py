@@ -39,6 +39,7 @@ class Trade(BaseModel):
     instrument: str | None = None
     quantity: float | None = None
     price: float | None = None
+    holding_after: float | None = Field(default=None, description="Shares held after the trade, if stated")
     currency: str | None = None
     value: float | None = None
     venue: str | None = None

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS trades (
     instrument TEXT,
     quantity REAL,
     price REAL,
+    holding_after REAL,
     currency TEXT,
     value REAL,
     venue TEXT,
@@ -64,7 +65,7 @@ CREATE TABLE IF NOT EXISTS price_cache (
 COLUMNS = [
     "market", "source_id", "published_at", "transaction_date", "issuer", "ticker", "isin",
     "insider_name", "position", "close_associate", "trade_type", "instrument", "quantity",
-    "price", "currency", "value", "venue", "status", "title", "raw_text", "source_url",
+    "price", "holding_after", "currency", "value", "venue", "status", "title", "raw_text", "source_url",
     "parse_confidence",
 ]
 
@@ -104,6 +105,15 @@ class Store:
         self.path = str(path)
         with self._conn() as c:
             c.executescript(SCHEMA)
+            self._migrate(c)
+
+    @staticmethod
+    def _migrate(c: sqlite3.Connection) -> None:
+        """Add columns introduced after a database was created."""
+        have = {r["name"] for r in c.execute("PRAGMA table_info(trades)")}
+        for name, decl in (("holding_after", "REAL"),):
+            if name not in have:
+                c.execute(f"ALTER TABLE trades ADD COLUMN {name} {decl}")
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:

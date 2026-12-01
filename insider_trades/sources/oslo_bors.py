@@ -95,6 +95,7 @@ class OsloBorsSource:
             instrument=parsed.instrument,
             quantity=parsed.quantity,
             price=parsed.price,
+            holding_after=parsed.holding_after,
             currency=parsed.currency or ("NOK" if parsed.price is not None else None),
             value=parsed.value,
             venue=", ".join(msg.get("markets") or []) or None,

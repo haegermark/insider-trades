@@ -54,6 +54,15 @@ def fake_handler(request: httpx.Request) -> httpx.Response:
         }
         return httpx.Response(200, json={"quoteResponse": {"result": [known[s] for s in wanted if s in known],
                                                              "error": None}})
+    if "finance/quoteSummary" in url:
+        assert request.url.params.get("crumb") == "crumb123"
+        if "ARR.OL" in url:
+            return httpx.Response(200, json={"quoteSummary": {"result": [{"assetProfile": {
+                "sector": "Technology", "industry": "Software - Application"}}], "error": None}})
+        if "VOLV-B.ST" in url:
+            return httpx.Response(200, json={"quoteSummary": {"result": [{"assetProfile": {
+                "sector": "Consumer Cyclical", "industry": "Auto Manufacturers"}}], "error": None}})
+        return httpx.Response(404, json={"quoteSummary": {"result": None, "error": {"code": "Not Found"}}})
     if "finance/search" in url:
         q = request.url.params.get("q", "")
         if q == "SE0016101844":  # Sinch in the fixture: pretend only a Toronto listing is known

@@ -31,6 +31,14 @@ ALLOTMENT = re.compile(
     r"aksjespare\w*|incentive|bonus shares|matching shares)\b",
     re.I,
 )
+# Purchases made through an employee share programme are not discretionary trades.
+EMPLOYEE_PROGRAMME = re.compile(
+    r"employee share|share purchase (?:program|plan)|share savings? (?:program|plan|scheme)|"
+    r"\bespp\b|\bltip\b|aksjespar\w*|spareprogram\w*|aksjeprogram\w*|"
+    r"aksjekjøpsprogram\w*|ansattprogram\w*|incentive (?:program|plan|scheme)|"
+    r"bonus (?:program|scheme)",
+    re.I,
+)
 OTHER = re.compile(
     r"\b(share lending|share loan|lend\w*|re-?deliver\w*|transferr?\w*|gift|overf\w*|utlån|"
     r"pledge\w*|pantsett\w*)\b",
@@ -47,7 +55,7 @@ POSITIONS: list[tuple[str, str]] = [
     (r"chief financial officer|\bcfo\b|finansdirektør|økonomidirektør", "CFO"),
     (r"chief operating officer|\bcoo\b|driftsdirektør", "COO"),
     (r"chief technology officer|\bcto\b|teknologidirektør", "CTO"),
-    (r"deputy chair(?:man|person|woman)?|nestleder", "Deputy Chairman"),
+    (r"(?:deputy|vice)[\s-]+chair(?:man|person|woman)?|nestleder", "Deputy Chairman"),
     (r"chair(?:man|person|woman)? of the board|chair(?:man|person|woman)?\b|styreleder|styrets leder", "Chairman"),
     (r"(?:member|director) of the board|board member|non-executive director|styremedlem|"
      r"varamedlem|deputy board member", "Board Member"),
@@ -109,7 +117,10 @@ VALUE_CONTEXT = re.compile(
 )
 QUANTITY = re.compile(
     r"(?P<num>\d(?:[\d\s .,]*\d)?)\s*(?:ordinary\s+|common\s+|new\s+|treasury\s+|egne\s+)?"
-    r"(?P<unit>shares?|aksjer|aksje|units?|andeler|options?|opsjoner|warrants?|rights?|tegningsretter)\b",
+    # an issuer name or ticker in between: "6,500 DFDS shares", "76 Bakkafrost shares"
+    r"(?-i:[A-ZÆØÅ][A-Za-zÆØÅæøå]{1,15}\s+(?=[Ss]hares?\b|aksjer\b))?"
+    r"(?P<unit>shares?|aksjer|aksje|egenkapitalbevis|units?|andeler|options?|opsjoner|warrants?|rights?|"
+    r"tegningsretter)\b",
     re.I,
 )
 HOLDING_CONTEXT = re.compile(
@@ -117,6 +128,18 @@ HOLDING_CONTEXT = re.compile(
     r"(?:a total of\s+|totalt\s+)?$",
     re.I,
 )
+# The holding after the trade: "Following the transaction, X holds a total of 7 550 shares",
+# "Etter transaksjonen eier X 20 000 aksjer", "total shareholding after this trade is 6,200 shares",
+# "brings his total shareholding to 13,649 shares".
+HOLDING_AFTER = re.compile(
+    r"(?:\b(?:holds?|owns?|controls?|eier|innehar|kontrollerer)\b|shareholding\b|\bbeholdning\b|"
+    r"\b(?:new|total|resulting) holding\b)"
+    r"(?P<gap>[^.\n]{0,90}?)"
+    r"(?P<num>\d(?:[\d\s .,]*\d)?)\s*(?:ordinary\s+|common\s+)?"
+    r"(?:shares|aksjer|egenkapitalbevis)\b",
+    re.I,
+)
+HOLDING_EXCLUDE = re.compile(r"treasury|egne aksjer|own shares|options?|opsjoner|warrants?|rights", re.I)
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-ZÆØÅ(])|\n{2,}")
 TODAY = re.compile(r"\b(today|i dag|idag)\b", re.I)
 
@@ -133,6 +156,7 @@ class ParsedTrade:
     close_associate: bool = False
     transaction_date: date | None = None
     instrument: str | None = None
+    holding_after: float | None = None
     confidence: float = 0.0
     notes: list[str] = field(default_factory=list)
 
@@ -230,6 +254,19 @@ def _quantity(scope: str, fallback: str) -> tuple[float | None, str | None]:
     return None, None
 
 
+def _holding_after(text: str) -> float | None:
+    """Shares held after the trade, when the announcement states it."""
+    for m in HOLDING_AFTER.finditer(text):
+        gap = m.group("gap")
+        # A number inside the gap means the verb belongs to something else ("owns 66 stores").
+        if re.search(r"\d", gap) or HOLDING_EXCLUDE.search(gap):
+            continue
+        n = parse_number(m.group("num"))
+        if n is not None and n >= 0:
+            return n
+    return None
+
+
 def _money(text: str) -> tuple[float | None, str | None, float | None]:
     """Return (price, currency, total value) by scoring every currency amount in the text."""
     candidates: list[tuple[int, int, str, str]] = []
@@ -278,6 +315,11 @@ def parse_announcement(title: str, body: str, issuer: str = "", published: date 
     result = ParsedTrade()
 
     result.trade_type, sentence = _classify(title, body)
+    if result.trade_type is TradeType.BUY and (
+        EMPLOYEE_PROGRAMME.search(body) or EMPLOYEE_PROGRAMME.search(title)
+    ):
+        result.trade_type = TradeType.ALLOTMENT
+        result.notes.append("purchase under an employee share programme")
     text = body or title
     scope = sentence or text
 
@@ -295,6 +337,12 @@ def parse_announcement(title: str, body: str, issuer: str = "", published: date 
     result.position = _position(text) or _position(title)
     if result.position == "Primary Insider" and result.close_associate:
         result.position = None  # the close associate flag already says it
+
+    holding = _holding_after(text)
+    if holding is not None and not (
+        result.trade_type is TradeType.BUY and result.quantity and holding < result.quantity
+    ):
+        result.holding_after = holding
 
     result.transaction_date = find_date(scope) or find_date(text)
     if result.transaction_date is None and published and TODAY.search(scope):
